@@ -133,4 +133,29 @@ describe('PaymentReconciliationService (T3.2)', () => {
     );
     expect(summary.markedExpired).toBe(1);
   });
+
+  it('closes PENDING transactions and open orders under already closed guest payments only', async () => {
+    const txUpdate = jest.fn().mockResolvedValue({ count: 1 });
+    const orderUpdate = jest.fn().mockResolvedValue({ count: 1 });
+    Object.assign(prismaMock, {
+      transaction: { updateMany: txUpdate },
+      order: { updateMany: orderUpdate },
+    });
+
+    const res = await service.closeOrphanedGuestRecords();
+
+    const closed = {
+      payment: { is: { state: { in: ['failed', 'expired', 'cancelled'] } } },
+    };
+    expect(txUpdate).toHaveBeenCalledWith({
+      where: { status: 'PENDING', order: { is: closed } },
+      data: { status: 'FAILED', reconciled_at: expect.any(Date) },
+    });
+    expect(orderUpdate).toHaveBeenCalledWith({
+      where: { status: 'AWAITING_PAYMENT', ...closed },
+      data: { status: 'CANCELLED' },
+    });
+    expect(res).toEqual({ transactionsClosed: 1, ordersClosed: 1 });
+    expect(httpGetMock).not.toHaveBeenCalled();
+  });
 });

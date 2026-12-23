@@ -109,6 +109,15 @@ const DEFAULT_OTP_DISPLAY_TEXT: Record<GhMobileNetwork, string> = {
 
 const CHARGE_TIMEOUT_MS = 20_000;
 
+/** Provider text for server logs only: digit runs and emails are masked. */
+export function redactProviderMessage(raw: string | null | undefined): string {
+  return (raw || 'none')
+    .replace(/[^\s@]+@[^\s@]+/g, '[email]')
+    .replace(/\+?\d[\d\s-]{5,}\d/g, '[number]')
+    .replace(/\s+/g, ' ')
+    .slice(0, 200);
+}
+
 @Injectable()
 export class PaystackChargeService {
   private readonly logger = new Logger(PaystackChargeService.name);
@@ -303,7 +312,7 @@ export class PaystackChargeService {
         data?.gateway_response || data?.message || body?.message,
       );
       this.logger.warn(
-        `[cid=${correlationId}] Paystack charge rejected ref=${reference} code=${mapped.code}`,
+        `[cid=${correlationId}] Paystack charge rejected ref=${reference} code=${mapped.code} reason="${redactProviderMessage(data?.gateway_response || data?.message || body?.message)}"`,
       );
       return {
         ok: false,
@@ -357,7 +366,7 @@ export class PaystackChargeService {
       data?.gateway_response || data?.message || body?.message,
     );
     this.logger.warn(
-      `[cid=${correlationId}] Paystack charge unexpected status=${status} ref=${reference} code=${mapped.code}`,
+      `[cid=${correlationId}] Paystack charge unexpected status=${status} ref=${reference} code=${mapped.code} reason="${redactProviderMessage(data?.gateway_response || data?.message || body?.message)}"`,
     );
     return {
       ok: false,
@@ -395,7 +404,7 @@ export class PaystackChargeService {
       e?.message;
     const mapped = mapPaystackErrorMessage(rawMsg);
     this.logger.warn(
-      `[cid=${correlationId}] Paystack charge failed ref=${reference} mappedCode=${mapped.code}`,
+      `[cid=${correlationId}] Paystack charge failed ref=${reference} mappedCode=${mapped.code} http=${e?.response?.status ?? 'none'} reason="${redactProviderMessage(rawMsg)}"`,
     );
     return {
       ok: false,

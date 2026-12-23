@@ -546,16 +546,30 @@ export class GuestCheckoutService {
           'failed',
           createdPaymentId,
         );
-        await this.prisma.payment.update({
-          where: { id: createdPaymentId },
-          data: {
-            state: nextState,
-            failure_code: chargeOutcome.error.code,
-            provider_ref: chargeOutcome.providerRef,
-          },
+        const failedOrderIds = createdOrders.map((o) => o.orderId);
+        // Close the payment, its transactions and its orders together. The
+        // reconciliation cron skips terminal payments, so anything left open
+        // here would stay PENDING / AWAITING_PAYMENT.
+        await this.prisma.$transaction(async (tx) => {
+          await tx.payment.update({
+            where: { id: createdPaymentId },
+            data: {
+              state: nextState,
+              failure_code: chargeOutcome.error.code,
+              provider_ref: chargeOutcome.providerRef,
+            },
+          });
+          await tx.transaction.updateMany({
+            where: { order_id: { in: failedOrderIds }, status: 'PENDING' },
+            data: { status: 'FAILED' },
+          });
+          await tx.order.updateMany({
+            where: { id: { in: failedOrderIds }, status: 'AWAITING_PAYMENT' },
+            data: { status: 'CANCELLED' },
+          });
         });
         await this.stockHolds.releaseForOrders(
-          createdOrders.map((o) => o.orderId),
+          failedOrderIds,
           `charge_failed:${chargeOutcome.error.code}`,
         );
         throw new BadRequestException({

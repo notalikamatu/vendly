@@ -128,6 +128,38 @@ export class PaymentReconciliationService {
   }
 
   /**
+   * Closes transactions and orders left open under a guest payment that already
+   * failed, expired or was cancelled. Both writes re-check the payment state in
+   * the WHERE clause, so a late successful settlement is never overwritten.
+   */
+  @Cron(CronExpression.EVERY_MINUTE)
+  async closeOrphanedGuestRecords(): Promise<{
+    transactionsClosed: number;
+    ordersClosed: number;
+  }> {
+    const underClosedPayment = {
+      payment: { is: { state: { in: ['failed', 'expired', 'cancelled'] } } },
+    };
+    const transactions = await this.prisma.transaction.updateMany({
+      where: { status: 'PENDING', order: { is: underClosedPayment } },
+      data: { status: 'FAILED', reconciled_at: new Date() },
+    });
+    const orders = await this.prisma.order.updateMany({
+      where: { status: 'AWAITING_PAYMENT', ...underClosedPayment },
+      data: { status: 'CANCELLED' },
+    });
+    if (transactions.count > 0 || orders.count > 0) {
+      this.logger.warn(
+        `Closed ${transactions.count} transaction(s) and ${orders.count} order(s) left open under closed guest payments`,
+      );
+    }
+    return {
+      transactionsClosed: transactions.count,
+      ordersClosed: orders.count,
+    };
+  }
+
+  /**
    * Repairs failed/stalled webhook logs and detects + repairs any paid charge
    * (guest Payment or online Transaction) missing matching orders, inventory
    * movements/hold conversions, or seller escrow ledger entries.

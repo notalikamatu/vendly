@@ -270,6 +270,12 @@ describe('Guest Checkout End-to-End Flows (T7.2)', () => {
           }) => {
             let count = 0;
             for (const o of orders.values()) {
+              const ids = (where.id as { in?: string[] } | undefined)?.in;
+              if (ids?.includes(o.id as string) && o.status === where.status) {
+                Object.assign(o, data);
+                count++;
+                continue;
+              }
               if (
                 where.buyer_id === null &&
                 o.buyer_id === null &&
@@ -309,6 +315,24 @@ describe('Guest Checkout End-to-End Flows (T7.2)', () => {
             const t = transactions.get(where.id)!;
             Object.assign(t, data);
             return t;
+          },
+        ),
+        updateMany: jest.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where: { order_id: { in: string[] }; status: string };
+            data: Record<string, unknown>;
+          }) => {
+            let count = 0;
+            for (const t of transactions.values()) {
+              if (!where.order_id.in.includes(t.order_id as string)) continue;
+              if (t.status !== where.status) continue;
+              Object.assign(t, data);
+              count++;
+            }
+            return { count };
           },
         ),
       },
@@ -693,6 +717,7 @@ describe('Guest Checkout End-to-End Flows (T7.2)', () => {
       product,
       payments,
       orders,
+      transactions,
       ledgerEntries,
       refunds,
       sentSmsMessages,
@@ -1001,5 +1026,49 @@ describe('Guest Checkout End-to-End Flows (T7.2)', () => {
     });
     expect(claimed.verifiedBy).toBe('otp');
     expect(claimed.access_token).toBeTruthy();
+  });
+
+  it('immediate Paystack rejection closes every record, and a late success still settles', async () => {
+    const h = createHarness(1);
+    h.httpPostMock.mockReturnValueOnce(
+      of({ data: { status: false, message: 'Declined' } }),
+    );
+    await expect(
+      h.guestCheckoutService.checkout(
+        {
+          items: [{ productId: 'prod-e2e-1', quantity: 1 }],
+          contactPhone: '0241234567',
+          walletPhone: '0241234567',
+          network: 'mtn',
+          name: 'Abena',
+          deliveryMethod: 'PICKUP',
+          deliveryLocation: 'Store Pickup',
+        },
+        'idem-reject-1234',
+      ),
+    ).rejects.toMatchObject({ response: { code: 'CHARGE_DECLINED' } });
+
+    const payment = Array.from(h.payments.values())[0];
+    const order = Array.from(h.orders.values())[0];
+    const transaction = Array.from(h.transactions.values())[0];
+    expect(payment.state).toBe('failed');
+    expect(order.status).toBe('CANCELLED');
+    expect(transaction.status).toBe('FAILED');
+    expect(h.product.quantity_available).toBe(1);
+
+    const late = {
+      event: 'charge.success',
+      data: {
+        id: 6001,
+        reference: payment.reference,
+        amount: 10200,
+        currency: 'GHS',
+      },
+    };
+    const { raw, sig } = signWebhook(late);
+    await h.paymentsService.handleWebhook(late, sig, raw);
+    expect(payment.state).toBe('paid');
+    expect(transaction.status).toBe('SUCCESS');
+    expect(h.product.quantity_available).toBe(0);
   });
 });

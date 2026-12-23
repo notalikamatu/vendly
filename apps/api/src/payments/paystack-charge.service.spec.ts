@@ -4,6 +4,7 @@ import {
   PaystackChargeService,
   buildGuestPlaceholderEmail,
   isGuestPlaceholderEmail,
+  redactProviderMessage,
 } from './paystack-charge.service';
 
 describe('PaystackChargeService (T2.1)', () => {
@@ -240,5 +241,14 @@ describe('PaystackChargeService (T2.1)', () => {
       expect(failRes.retryable).toBe(true);
       expect(failRes.error.code).toBe('INVALID_OTP');
     }
+  });
+
+  it('keeps the provider reason for logs but masks phone numbers and emails', () => {
+    expect(
+      redactProviderMessage(
+        'Declined for 0241234567 / +233 24 123 4567 a@b.com',
+      ),
+    ).toBe('Declined for [number] / [number] [email]');
+    expect(redactProviderMessage(undefined)).toBe('none');
   });
 });

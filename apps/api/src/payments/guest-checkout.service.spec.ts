@@ -69,9 +69,9 @@ describe('GuestCheckoutService (T2.3)', () => {
   let cacheMock: { get: jest.Mock; set: jest.Mock };
   let chargeMock: { chargeMobileMoney: jest.Mock };
   let txMock: {
-    payment: { create: jest.Mock };
-    order: { create: jest.Mock };
-    transaction: { create: jest.Mock };
+    payment: { create: jest.Mock; update: jest.Mock };
+    order: { create: jest.Mock; updateMany: jest.Mock };
+    transaction: { create: jest.Mock; updateMany: jest.Mock };
     product: { updateMany: jest.Mock };
     productVariant: { updateMany: jest.Mock };
     stockHold: { create: jest.Mock };
@@ -107,12 +107,15 @@ describe('GuestCheckoutService (T2.3)', () => {
     txMock = {
       payment: {
         create: jest.fn().mockResolvedValue({ id: 'pay-uuid-1' }),
+        update: jest.fn().mockResolvedValue({}),
       },
       order: {
         create: jest.fn(async () => ({ id: `ord-uuid-${++orderCounter}` })),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       transaction: {
         create: jest.fn().mockResolvedValue({ id: 'txn-1' }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       product: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -247,7 +250,7 @@ describe('GuestCheckoutService (T2.3)', () => {
     );
   });
 
-  it('releases stock holds if immediate Paystack charge is declined', async () => {
+  it('closes payment, transaction and order and releases stock if the charge is declined immediately', async () => {
     const releaseSpy = jest
       .spyOn(stockHolds, 'releaseForOrders')
       .mockResolvedValue(1);
@@ -267,5 +270,21 @@ describe('GuestCheckoutService (T2.3)', () => {
       ['ord-uuid-1'],
       'charge_failed:INSUFFICIENT_BALANCE',
     );
+    expect(txMock.payment.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          state: 'failed',
+          failure_code: 'INSUFFICIENT_BALANCE',
+        }),
+      }),
+    );
+    expect(txMock.transaction.updateMany).toHaveBeenCalledWith({
+      where: { order_id: { in: ['ord-uuid-1'] }, status: 'PENDING' },
+      data: { status: 'FAILED' },
+    });
+    expect(txMock.order.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['ord-uuid-1'] }, status: 'AWAITING_PAYMENT' },
+      data: { status: 'CANCELLED' },
+    });
   });
 });
