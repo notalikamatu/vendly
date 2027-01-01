@@ -473,3 +473,21 @@ body::-webkit-scrollbar {
 .verndly-caret {
   animation: verndly-caret-blink 900ms ease-in-out infinite;
 }
+
+/* Native top-layer modal dialog styling for the one-time New Year envelope card */
+dialog.new-year-dialog:modal {
+  border: 0;
+  overscroll-behavior: contain;
+}
+
+dialog.new-year-dialog::backdrop {
+  background: radial-gradient(
+    circle at 50% 42%,
+    rgba(36, 18, 14, 0.58) 0%,
+    rgba(16, 8, 6, 0.78) 100%
+  );
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}

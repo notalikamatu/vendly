@@ -14,7 +14,8 @@
 import * as Sentry from '@sentry/nestjs';
 
 const dsn = process.env.SENTRY_DSN;
-const environment = process.env.SENTRY_ENVIRONMENT || process.env.NODE_ENV || 'development';
+const environment =
+  process.env.SENTRY_ENVIRONMENT || process.env.NODE_ENV || 'development';
 
 if (dsn) {
   Sentry.init({
@@ -26,14 +27,13 @@ if (dsn) {
     tracesSampleRate: Number(process.env.SENTRY_TRACES_SAMPLE_RATE || 0.1),
 
     // Profiling adds CPU-level traces but doubles cost. Off by default.
-    profilesSampleRate: Number(
-      process.env.SENTRY_PROFILES_SAMPLE_RATE || 0,
-    ),
+    profilesSampleRate: Number(process.env.SENTRY_PROFILES_SAMPLE_RATE || 0),
 
     // Send in every environment (incl. dev) so local errors can be
     // diagnosed. Only excluded during automated tests. Set
     // SENTRY_ENABLED=false to silence locally without removing the DSN.
-    enabled: process.env.SENTRY_ENABLED !== 'false' && process.env.NODE_ENV !== 'test',
+    enabled:
+      process.env.SENTRY_ENABLED !== 'false' && process.env.NODE_ENV !== 'test',
 
     // Useful for verifying init at boot — flip via SENTRY_DEBUG=true to
     // get verbose SDK logs while debugging "events not arriving".
@@ -56,6 +56,16 @@ if (dsn) {
     ],
 
     beforeSend(event, hint) {
+      // Always allow explicitly tagged product upload / add-product errors through
+      // so seller upload failures (including 4xx validation or payload errors)
+      // are never hidden in Sentry.
+      if (
+        event.tags?.product_upload_error === 'true' ||
+        event.tags?.force_sentry === 'true'
+      ) {
+        return event;
+      }
+
       const err: any = hint?.originalException;
       const status =
         err?.status ||
@@ -74,11 +84,10 @@ if (dsn) {
       return event;
     },
   });
-  // eslint-disable-next-line no-console
+
   console.log(
     `[sentry] initialised for env="${environment}" tracesSampleRate=${process.env.SENTRY_TRACES_SAMPLE_RATE || 0.1}`,
   );
 } else {
-  // eslint-disable-next-line no-console
   console.warn('[sentry] SENTRY_DSN not set — error monitoring disabled');
 }

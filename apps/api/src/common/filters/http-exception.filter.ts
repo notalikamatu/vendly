@@ -42,6 +42,27 @@ function getSafePath(request: Request): string {
   return raw.split('?')[0];
 }
 
+function isProductUploadRoute(method: string, safePath: string): boolean {
+  const upperMethod = (method || '').toUpperCase();
+  if (
+    upperMethod !== 'POST' &&
+    upperMethod !== 'PUT' &&
+    upperMethod !== 'PATCH'
+  ) {
+    return false;
+  }
+  return (
+    safePath === '/products' ||
+    safePath === '/products/' ||
+    safePath.startsWith('/products/bulk-import') ||
+    safePath.startsWith('/products/website-import/') ||
+    safePath.startsWith('/products/whatsapp-import/') ||
+    safePath.startsWith('/ai/analyze-product-photos') ||
+    safePath.startsWith('/ai/analyze-bulk-photos') ||
+    safePath.startsWith('/ai/polish-listing')
+  );
+}
+
 function mapPrismaKnownError(error: Prisma.PrismaClientKnownRequestError): {
   status: number;
   message: string;
@@ -135,10 +156,13 @@ export class AllExceptionsFilter implements ExceptionFilter {
     }
 
     const safePath = getSafePath(request);
+    const reqUserId = (request as Request & { user?: { id?: string } }).user
+      ?.id;
+    const isUploadFlow = isProductUploadRoute(request.method, safePath);
 
     if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
       this.logger.error(
-        `Unhandled exception on ${request.method} ${safePath}`,
+        `Unhandled exception on ${request.method} ${safePath}${reqUserId ? ` user=${reqUserId}` : ''}`,
         exception instanceof Error
           ? exception.stack || exception.message
           : String(exception),
@@ -148,12 +172,49 @@ export class AllExceptionsFilter implements ExceptionFilter {
       // 5xx so triage can start from the request, not just the stack.
       Sentry.withScope((scope) => {
         scope.setTag('http.status_code', String(status));
+        if (isUploadFlow) {
+          scope.setTag('product_upload_error', 'true');
+        }
+        if (reqUserId && typeof scope.setUser === 'function') {
+          scope.setUser({ id: String(reqUserId) });
+        }
         scope.setContext('request', {
           method: request.method,
           url: safePath,
+          userId: reqUserId ?? null,
           headers: { 'user-agent': request.headers?.['user-agent'] },
         });
         Sentry.captureException(exception);
+      });
+    } else if (isUploadFlow) {
+      // Log and report every 4xx on product upload / add-product routes so
+      // validation, multer payload, duplicate-title, or Cloudinary errors are
+      // always visible in backend logs and Sentry.
+      this.logger.warn(
+        `[product-upload-error] ${request.method} ${safePath} status=${status} user=${reqUserId ?? 'anonymous'} messages=${JSON.stringify(messages)} ua=${request.headers?.['user-agent'] ?? 'unknown'}`,
+      );
+      Sentry.withScope((scope) => {
+        scope.setTag('http.status_code', String(status));
+        scope.setTag('product_upload_error', 'true');
+        scope.setTag('force_sentry', 'true');
+        if (reqUserId && typeof scope.setUser === 'function') {
+          scope.setUser({ id: String(reqUserId) });
+        }
+        scope.setContext('request', {
+          method: request.method,
+          url: safePath,
+          userId: reqUserId ?? null,
+          messages,
+          code: code ?? null,
+          headers: { 'user-agent': request.headers?.['user-agent'] },
+        });
+        Sentry.captureException(
+          exception instanceof Error
+            ? exception
+            : new Error(
+                `Product upload failed (${status}): ${messages.join('; ')}`,
+              ),
+        );
       });
     }
 

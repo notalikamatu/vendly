@@ -32,6 +32,13 @@ import {
   type ProductDimensions,
   type ProductWeight,
 } from '@/lib/catalog-subcategories';
+import {
+  detectDeviceKind,
+  formatSpecLabel,
+  formatSpecValue,
+  isDeviceSpecKey,
+} from '@/lib/device-specs';
+import DeviceSpecificationsCard from '@/components/product-detail/DeviceSpecificationsCard';
 import PriceBlock from '@/components/product-detail/PriceBlock';
 import SellerCard from '@/components/product-detail/SellerCard';
 import RelatedProducts from '@/components/product-detail/RelatedProducts';
@@ -206,15 +213,13 @@ export default function ProductDetailClient({
         continue;
       }
       if (typeof value === 'object') continue;
-      const text = String(value).trim();
+      const text = formatSpecValue(key, value);
       if (text) entries.push([key, text]);
     }
     return entries;
   }, [product]);
 
-  const formatAttributeLabel = (key: string) => {
-    return key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-  };
+  const formatAttributeLabel = (key: string) => formatSpecLabel(key);
 
   const productAttributes = useMemo(() => {
     const raw = product?.attributes;
@@ -810,46 +815,76 @@ export default function ProductDetailClient({
             </motion.div>
           )}
 
-          {/* Specifications / Attributes (size, model, etc.) */}
-          {attributeEntries.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.35 }}
-              className="space-y-4"
-            >
-              <div className="text-muted flex items-center gap-2 text-[10px] font-normal uppercase tracking-wider">
-                <Ruler className="h-4 w-4" /> Details
-              </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {attributeEntries.map(([key, value]) => (
-                  <div
-                    key={key}
-                    className="bg-surface/50 border-border/50 flex flex-wrap items-baseline justify-between gap-2 rounded-xl border px-4 py-2"
-                  >
-                    <span className="text-muted text-[10px] font-normal uppercase tracking-wider">
-                      {formatAttributeLabel(key)}
-                    </span>
-                    {key === 'subcategory' ? (
-                      <Link
-                        href={`/products?${new URLSearchParams({
-                          ...(product.category ? { category: product.category } : {}),
-                          subcategory: value,
-                        }).toString()}`}
-                        className="text-foreground max-w-[60%] truncate text-sm font-medium underline-offset-2 hover:underline"
-                      >
-                        {value}
-                      </Link>
-                    ) : (
-                      <span className="text-foreground max-w-[60%] truncate text-sm font-normal">
-                        {value}
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </motion.div>
-          )}
+          {/* Specifications / Device Specs */}
+          {attributeEntries.length > 0 &&
+            (() => {
+              const subVal =
+                typeof productAttributes?.subcategory === 'string'
+                  ? productAttributes.subcategory
+                  : null;
+              const deviceKind = detectDeviceKind({
+                category: product.category,
+                subcategory: subVal,
+                title: product.title,
+              });
+              const deviceSpecCount = attributeEntries.filter(([k]) => isDeviceSpecKey(k)).length;
+              const showDeviceCard =
+                Boolean(productAttributes) &&
+                (deviceKind !== 'generic' || deviceSpecCount >= 2) &&
+                deviceSpecCount > 0;
+
+              return (
+                <motion.div
+                  initial={{ opacity: 0, y: 20 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: 0.35 }}
+                  className="space-y-4"
+                >
+                  {showDeviceCard && productAttributes ? (
+                    <DeviceSpecificationsCard
+                      category={product.category}
+                      subcategory={subVal}
+                      title={product.title}
+                      attributes={productAttributes}
+                      extraEntries={attributeEntries}
+                    />
+                  ) : (
+                    <>
+                      <div className="text-muted flex items-center gap-2 text-[10px] font-normal uppercase tracking-wider">
+                        <Ruler className="h-4 w-4" /> Details
+                      </div>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {attributeEntries.map(([key, value]) => (
+                          <div
+                            key={key}
+                            className="bg-surface/50 border-border/50 flex flex-wrap items-baseline justify-between gap-2 rounded-xl border px-4 py-2"
+                          >
+                            <span className="text-muted text-[10px] font-normal uppercase tracking-wider">
+                              {formatAttributeLabel(key)}
+                            </span>
+                            {key === 'subcategory' ? (
+                              <Link
+                                href={`/products?${new URLSearchParams({
+                                  ...(product.category ? { category: product.category } : {}),
+                                  subcategory: value,
+                                }).toString()}`}
+                                className="text-foreground max-w-[60%] truncate text-sm font-medium underline-offset-2 hover:underline"
+                              >
+                                {value}
+                              </Link>
+                            ) : (
+                              <span className="text-foreground max-w-[60%] truncate text-sm font-normal">
+                                {value}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </motion.div>
+              );
+            })()}
 
           {/* Tags */}
           {Array.isArray(product.tags) && product.tags.length > 0 && (

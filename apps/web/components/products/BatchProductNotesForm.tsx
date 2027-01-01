@@ -20,9 +20,13 @@ import {
   Loader2,
   RefreshCw,
 } from 'lucide-react';
-import * as Sentry from '@sentry/nextjs';
 import imageCompression from 'browser-image-compression';
 import { productApi } from '@/lib/api/product';
+import {
+  logAddProductActivity,
+  logAddProductError,
+  logAddProductWarning,
+} from '@/lib/telemetry/add-product-logger';
 import {
   ALREADY_COMPACT_IMAGE_BYTES,
   acquireUploadWakeLock,
@@ -667,6 +671,12 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
     const fresh = createBlankProductNote(defaultCat);
     setNotes((prev) => [...prev, fresh]);
     setActiveNoteIndex(notes.length);
+    logAddProductActivity({
+      token,
+      surface: 'batch_upload',
+      action: 'item_added',
+      metadata: { totalItems: notes.length + 1, category: defaultCat },
+    });
   };
 
   const handleDuplicateActiveNote = () => {
@@ -705,6 +715,12 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
     } else if (activeNoteIndex > index) {
       setActiveNoteIndex(activeNoteIndex - 1);
     }
+    logAddProductActivity({
+      token,
+      surface: 'batch_upload',
+      action: 'item_removed',
+      metadata: { remainingItems: updated.length },
+    });
   };
 
   const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -730,8 +746,20 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
     for (const rawFile of toAdd) {
       try {
         prepared.push(await materializeImageFile(rawFile));
-      } catch {
+      } catch (err) {
         failedCount++;
+        logAddProductError({
+          token,
+          surface: 'batch_upload',
+          action: 'photo_read_failed',
+          error: err,
+          message: 'Could not read or compress selected photo',
+          metadata: {
+            fileName: rawFile.name,
+            fileType: rawFile.type,
+            fileSize: rawFile.size,
+          },
+        });
       }
     }
 
@@ -743,6 +771,18 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
       );
     }
     if (prepared.length === 0) return;
+
+    logAddProductActivity({
+      token,
+      surface: 'batch_upload',
+      action: 'photos_selected',
+      metadata: {
+        count: prepared.length,
+        failedCount,
+        totalBytes: prepared.reduce((sum, f) => sum + f.size, 0),
+        itemIndex: activeNoteIndex,
+      },
+    });
 
     const previews = prepared.map((f) => URL.createObjectURL(f));
     updateActiveNote((prev) => {
@@ -788,10 +828,24 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
 
     if (!file.type.startsWith('video/')) {
       toast.error('Please select a valid video file');
+      logAddProductWarning({
+        token,
+        surface: 'batch_upload',
+        action: 'video_invalid_type',
+        message: `Rejected non-video file (${file.type || 'unknown'})`,
+        metadata: { fileName: file.name, fileSize: file.size },
+      });
       return;
     }
     if (file.size > 15 * 1024 * 1024) {
       toast.error('Video must be 15 MB or smaller');
+      logAddProductWarning({
+        token,
+        surface: 'batch_upload',
+        action: 'video_too_large',
+        message: 'Selected video exceeded 15 MB limit',
+        metadata: { fileName: file.name, fileSize: file.size },
+      });
       return;
     }
 
@@ -799,7 +853,16 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
     try {
       materialized = await materializeVideoFile(file);
     } catch (err) {
-      toast.error(formatUploadErrorMessage(err));
+      const msg = formatUploadErrorMessage(err);
+      logAddProductError({
+        token,
+        surface: 'batch_upload',
+        action: 'video_read_failed',
+        error: err,
+        message: msg,
+        metadata: { fileName: file.name, fileType: file.type, fileSize: file.size },
+      });
+      toast.error(msg);
       return;
     }
 
@@ -807,6 +870,12 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
     updateActiveNote({
       video: materialized,
       videoPreview: URL.createObjectURL(materialized),
+    });
+    logAddProductActivity({
+      token,
+      surface: 'batch_upload',
+      action: 'video_selected',
+      metadata: { fileSize: materialized.size, fileType: materialized.type },
     });
   };
 
@@ -854,13 +923,31 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
 
     // Eagerly materialize & compress all selected photos into in-memory Files immediately
     // so Android cannot revoke content:// URIs while the seller edits 20 items before publishing.
+    logAddProductActivity({
+      token,
+      surface: 'batch_upload',
+      action: 'ai_bulk_started',
+      metadata: { selectedCount: selected.length },
+    });
     const files: File[] = [];
     let unreadableCount = 0;
     for (const rawFile of selected) {
       try {
         files.push(await materializeImageFile(rawFile));
-      } catch {
+      } catch (err) {
         unreadableCount++;
+        logAddProductError({
+          token,
+          surface: 'batch_upload',
+          action: 'ai_bulk_photo_read_failed',
+          error: err,
+          message: 'Unreadable photo during AI bulk selection',
+          metadata: {
+            fileName: rawFile.name,
+            fileType: rawFile.type,
+            fileSize: rawFile.size,
+          },
+        });
       }
     }
 
@@ -937,10 +1024,25 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
       toast.success(
         `Verndly AI grouped ${files.length} photo${files.length === 1 ? '' : 's'} into ${createdNotes.length} distinct product${createdNotes.length === 1 ? '' : 's'}`,
       );
+      logAddProductActivity({
+        token,
+        surface: 'batch_upload',
+        action: 'ai_bulk_succeeded',
+        metadata: { photoCount: files.length, productsDetected: createdNotes.length },
+      });
     } catch (err: unknown) {
       const apiErr = err as { status?: number; message?: string };
       const status = apiErr?.status;
       const msg = apiErr?.message || 'Verndly AI could not analyze the photos.';
+      logAddProductError({
+        token,
+        surface: 'batch_upload',
+        action: 'ai_bulk_failed',
+        error: err,
+        message: msg,
+        httpStatus: status,
+        metadata: { photoCount: files.length },
+      });
 
       // Graceful fallback: 1 photo per product draft so the seller is never blocked
       const fallbackNotes: ProductNoteItem[] = files.map((file) => ({
@@ -986,6 +1088,12 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
 
     const targetId = activeNote.id;
     setIsSingleAnalyzing(true);
+    logAddProductActivity({
+      token,
+      surface: 'batch_upload',
+      action: 'ai_single_started',
+      metadata: { photoCount: activeNote.images.length },
+    });
     try {
       const aiFiles = await Promise.all(activeNote.images.map(compressForAi));
       const { product } = await aiApi.analyzeProductPhotos(token, aiFiles);
@@ -1025,11 +1133,26 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
         setShowMoreDetails(true);
       }
       toast.success('Product details filled by Verndly AI');
+      logAddProductActivity({
+        token,
+        surface: 'batch_upload',
+        action: 'ai_single_succeeded',
+        metadata: { category: product.category, confidence: product.confidence },
+      });
     } catch (err: unknown) {
       const apiErr = err as { status?: number; message?: string };
       if (apiErr?.status === 503) {
         setAiConfigured(false);
       }
+      logAddProductError({
+        token,
+        surface: 'batch_upload',
+        action: 'ai_single_failed',
+        error: err,
+        message: apiErr?.message || 'Failed to analyze photos with Verndly AI',
+        httpStatus: apiErr?.status,
+        metadata: { photoCount: activeNote.images.length },
+      });
       toast.error(apiErr?.message || 'Failed to analyze photos with Verndly AI');
     } finally {
       setIsSingleAnalyzing(false);
@@ -1090,11 +1213,33 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
       const target = notes[firstIncompleteIndex];
       const { missing } = getItemReadiness(target);
       setActiveNoteIndex(firstIncompleteIndex);
+      logAddProductWarning({
+        token,
+        surface: 'batch_upload',
+        action: 'publish_validation_blocked',
+        message: `Missing fields: ${missing.join(', ')}`,
+        metadata: {
+          itemIndex: firstIncompleteIndex,
+          title: target.title.trim().slice(0, 60),
+          missing,
+        },
+      });
       toast.error(
         `"${target.title.trim() || `Item ${firstIncompleteIndex + 1}`}" needs: ${missing.join(', ')}`,
       );
       return;
     }
+
+    logAddProductActivity({
+      token,
+      surface: 'batch_upload',
+      action: 'publish_batch_started',
+      metadata: {
+        batchSize: targetNotes.length,
+        totalImages: targetNotes.reduce((sum, n) => sum + n.images.length, 0),
+        videoCount: targetNotes.filter((n) => Boolean(n.video)).length,
+      },
+    });
 
     const initialStatuses: BatchPublishProgress['itemStatuses'] = targetNotes.map((n, i) => ({
       id: n.id,
@@ -1130,6 +1275,7 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
         }));
 
         let preparedImages: File[] = [];
+        const itemStartMs = Date.now();
         try {
           // Photos picked via the new eager handler are already compact & in-memory;
           // only materialize/compress photos that are still oversized or came from legacy state.
@@ -1149,6 +1295,24 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
               return materializeImageFile(img);
             }),
           );
+
+          logAddProductActivity({
+            token,
+            surface: 'batch_upload',
+            action: 'product_upload_started',
+            metadata: {
+              batchSize: targetNotes.length,
+              itemIndex: i,
+              title: item.title.trim().slice(0, 80),
+              category: item.category,
+              subcategory: item.subcategory || null,
+              status: item.status,
+              imageCount: preparedImages.length,
+              totalImageBytes: preparedImages.reduce((sum, f) => sum + f.size, 0),
+              hasVideo: Boolean(item.video),
+              videoBytes: item.video?.size ?? 0,
+            },
+          });
 
           setPublishProgress((prev) => ({
             ...prev,
@@ -1236,6 +1400,18 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
           if (productId) createdIds.push(productId);
           succeededNoteIds.add(item.id);
 
+          logAddProductActivity({
+            token,
+            surface: 'batch_upload',
+            action: 'product_upload_succeeded',
+            metadata: {
+              itemIndex: i,
+              productId: productId || null,
+              title: item.title.trim().slice(0, 80),
+              durationMs: Date.now() - itemStartMs,
+            },
+          });
+
           setPublishProgress((prev) => ({
             ...prev,
             overallPercent: Math.round(((i + 1) / targetNotes.length) * 100),
@@ -1253,18 +1429,19 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
           };
           const friendlyError = formatUploadErrorMessage(err);
 
-          Sentry.withScope((scope) => {
-            scope.setTag('upload_failure', 'true');
-            scope.setTag('upload.surface', 'batch_product_form');
-            if (typeof apiErr?.status === 'number') {
-              scope.setTag('http.status_code', String(apiErr.status));
-            }
-            if (apiErr?.code) {
-              scope.setTag('upload.error_code', apiErr.code);
-            }
-            scope.setContext('upload', {
+          logAddProductError({
+            token,
+            surface: 'batch_upload',
+            action: 'product_upload_failed',
+            error: err,
+            message: friendlyError,
+            errorCode: apiErr?.code,
+            httpStatus: apiErr?.status,
+            metadata: {
               batchSize: targetNotes.length,
               itemIndex: i,
+              title: item.title.trim().slice(0, 80),
+              category: item.category,
               imageCount: preparedImages.length || item.images.length,
               imageBytes: (preparedImages.length ? preparedImages : item.images).map((f) => f.size),
               totalImageBytes: (preparedImages.length ? preparedImages : item.images).reduce(
@@ -1273,14 +1450,9 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
               ),
               hasVideo: Boolean(item.video),
               videoBytes: item.video?.size ?? 0,
-              online: typeof navigator !== 'undefined' ? navigator.onLine : null,
               attempts: apiErr?.uploadAttempts ?? 1,
-              rawMessage: apiErr?.message || String(err),
-            });
-            const wrapped = new Error(`ProductUploadError: ${apiErr?.message || friendlyError}`, {
-              cause: err,
-            });
-            Sentry.captureException(wrapped);
+              durationMs: Date.now() - itemStartMs,
+            },
           });
 
           setPublishProgress((prev) => ({
@@ -1306,6 +1478,17 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
       currentStep: hasError ? 'error' : 'completed',
       overallPercent: 100,
     }));
+
+    logAddProductActivity({
+      token,
+      surface: 'batch_upload',
+      action: 'publish_batch_completed',
+      metadata: {
+        totalCount: targetNotes.length,
+        succeededCount: succeededNoteIds.size,
+        failedCount: targetNotes.length - succeededNoteIds.size,
+      },
+    });
 
     if (hasError && succeededNoteIds.size > 0) {
       // Remove already-published items from the draft so closing or retrying never
@@ -1343,6 +1526,12 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
     );
     const failedNotes = notes.filter((n) => failedIds.has(n.id));
     if (failedNotes.length > 0) {
+      logAddProductActivity({
+        token,
+        surface: 'batch_upload',
+        action: 'retry_failed_clicked',
+        metadata: { failedCount: failedNotes.length },
+      });
       publishItems(failedNotes);
     }
   };
@@ -2002,7 +2191,14 @@ export default function BatchProductNotesForm({ onCancel, onSuccess }: BatchProd
 
           {(() => {
             const parent = catalogTree.find((item) => item.name === activeNote.category);
-            const child = parent?.children.find((item) => item.name === activeNote.subcategory);
+            const normSub = (activeNote.subcategory || '').trim().toLowerCase();
+            const child = parent?.children.find((item) => {
+              const cn = item.name.trim().toLowerCase();
+              return (
+                cn === normSub ||
+                (normSub.length >= 4 && (cn.startsWith(normSub) || normSub.startsWith(cn)))
+              );
+            });
             const targetId = child?.id || parent?.id || null;
             return (
               <CatalogProductFields

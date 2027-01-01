@@ -24,6 +24,7 @@ import TopProVendors from './TopProVendors';
 import EmptyResults from './EmptyResults';
 import { recordShoppingHabit } from '@/lib/cookies/shopping-habits';
 import SellerExperienceReviews from './SellerExperienceReviews';
+import NewYearEnvelopeModal from './NewYearEnvelopeModal';
 import type { PublicSellerExperience } from '@/lib/server-api';
 
 const FEATURED_LIMIT = 6;
@@ -143,6 +144,7 @@ export default function HomeView({
 
   return (
     <div className="bg-background min-h-screen">
+      <NewYearEnvelopeModal />
       <Header />
       <AiNativeHero compactBottom />
 

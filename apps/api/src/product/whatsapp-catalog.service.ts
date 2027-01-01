@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
 } from '@nestjs/common';
+import * as Sentry from '@sentry/nestjs';
 import { Prisma, Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CloudinaryService } from '../common/cloudinary.service';
@@ -1275,15 +1276,56 @@ export class WhatsAppCatalogService {
         });
         created++;
       } catch (err: unknown) {
+        const message =
+          err instanceof Error ? err.message : 'Failed to import item';
+        this.logger.error(
+          `[product.import.item_failed] ${JSON.stringify({
+            userId,
+            sellerId: seller.id,
+            index: i,
+            title: raw?.title,
+            sourcePlatform: raw?.source_platform || 'whatsapp',
+            error: message,
+          })}`,
+          err instanceof Error ? err.stack : undefined,
+        );
+        Sentry.withScope((scope) => {
+          scope.setTag('product_upload_error', 'true');
+          scope.setTag('force_sentry', 'true');
+          scope.setTag('import.platform', raw?.source_platform || 'whatsapp');
+          if (typeof scope.setUser === 'function') {
+            scope.setUser({ id: userId });
+          }
+          scope.setContext('product_import', {
+            userId,
+            sellerId: seller.id,
+            index: i,
+            title: raw?.title,
+            sourceUrl: raw?.source_url || null,
+          });
+          Sentry.captureException(
+            err instanceof Error ? err : new Error(message),
+          );
+        });
         results.push({
           index: i,
           ok: false,
           title: raw?.title,
-          error: err instanceof Error ? err.message : 'Failed to import item',
+          error: message,
         });
         failed++;
       }
     }
+
+    this.logger.log(
+      `[product.import.completed] ${JSON.stringify({
+        userId,
+        sellerId: seller.id,
+        created,
+        failed,
+        total: items.length,
+      })}`,
+    );
 
     return {
       summary: {

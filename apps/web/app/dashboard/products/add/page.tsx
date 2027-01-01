@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { motion } from 'framer-motion';
@@ -8,6 +8,8 @@ import { Camera, Globe, MessageCircle, FileSpreadsheet, ArrowUpRight } from 'luc
 import BatchProductNotesForm from '@/components/products/BatchProductNotesForm';
 import WebsiteImportPanel from '@/components/products/WebsiteImportPanel';
 import WhatsAppImportPanel from '@/components/products/WhatsAppImportPanel';
+import { useAuth } from '@/lib/contexts/auth-context';
+import { logAddProductActivity } from '@/lib/telemetry/add-product-logger';
 
 type AddSource = 'upload' | 'website' | 'whatsapp';
 
@@ -44,11 +46,24 @@ const SOURCES: Array<{
 export default function AddProductPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { token } = useAuth();
   const initialParam = searchParams.get('source');
   const initialSource: AddSource =
     initialParam === 'website' || initialParam === 'whatsapp' ? initialParam : 'upload';
 
   const [source, setSource] = useState<AddSource>(initialSource);
+  const pageLoggedRef = useRef(false);
+
+  useEffect(() => {
+    if (!token || pageLoggedRef.current) return;
+    pageLoggedRef.current = true;
+    logAddProductActivity({
+      token,
+      surface: 'add_page',
+      action: 'page_opened',
+      metadata: { initialSource, hasPrefillUrl: Boolean(searchParams.get('url')) },
+    });
+  }, [token, initialSource, searchParams]);
 
   useEffect(() => {
     if (initialParam === 'website' || initialParam === 'whatsapp' || initialParam === 'upload') {
@@ -65,6 +80,14 @@ export default function AddProductPage() {
   }, [initialParam]);
 
   const handleSelectSource = (next: AddSource) => {
+    if (next !== source) {
+      logAddProductActivity({
+        token,
+        surface: 'add_page',
+        action: 'source_tab_switched',
+        metadata: { from: source, to: next },
+      });
+    }
     setSource(next);
     try {
       localStorage.setItem(SOURCE_STORAGE_KEY, next);

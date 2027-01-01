@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import { ChevronDown, Cpu } from 'lucide-react';
 import { swatchBackground } from '@/components/product-detail/ColourSwatches';
 import {
   catalogApi,
@@ -8,6 +9,14 @@ import {
   type CatalogSchema,
   type SizeStockRow,
 } from '@/lib/api/catalog';
+import {
+  DEVICE_SPEC_GROUPS,
+  detectDeviceKind,
+  getDeviceFieldPlaceholder,
+  getDeviceFieldPresets,
+  isDeviceCategorySlug,
+  type DeviceKind,
+} from '@/lib/device-specs';
 
 // Attributes that already live in the top-level product form (avoid double fields)
 const DUPLICATE_FORM_ATTRIBUTE_KEYS = new Set(['brand', 'condition']);
@@ -211,6 +220,7 @@ export default function CatalogProductFields({
   surfaceTone = 'background',
 }: Props) {
   const [schema, setSchema] = useState<CatalogSchema | null>(null);
+  const [showMoreDeviceSpecs, setShowMoreDeviceSpecs] = useState(false);
   const onSchemaRef = useRef(onSchema);
 
   useEffect(() => {
@@ -252,6 +262,39 @@ export default function CatalogProductFields({
   );
 
   const inputBg = surfaceTone === 'surface' ? 'bg-surface' : 'bg-background';
+  const isDeviceSchema = isDeviceCategorySlug(schema.slug);
+  const deviceKind = detectDeviceKind({
+    slug: schema.slug,
+    category: schema.parent?.name,
+    subcategory: schema.name,
+  });
+
+  // Organize device specifications into scannable hardware groups
+  const groupedDeviceSections = isDeviceSchema
+    ? DEVICE_SPEC_GROUPS.map((group) => {
+        const orderIndex = new Map(group.keys.map((k, idx) => [k, idx]));
+        const fields = visibleAttributes
+          .filter((attr) => orderIndex.has(attr.key))
+          .sort((a, b) => (orderIndex.get(a.key) ?? 99) - (orderIndex.get(b.key) ?? 99));
+        return { ...group, fields };
+      }).filter((section) => section.fields.length > 0)
+    : [];
+
+  const groupedKeys = new Set(groupedDeviceSections.flatMap((s) => s.fields.map((f) => f.key)));
+  const ungroupedDeviceFields = isDeviceSchema
+    ? visibleAttributes.filter((attr) => !groupedKeys.has(attr.key))
+    : [];
+
+  const primaryDeviceSections = groupedDeviceSections.slice(0, 1);
+  const secondaryDeviceSections = groupedDeviceSections.slice(1);
+  const hasSecondaryValues = secondaryDeviceSections.some((sec) =>
+    sec.fields.some((f) => {
+      const v = attributes[f.key];
+      return v !== undefined && v !== '' && v !== false && (!Array.isArray(v) || v.length > 0);
+    }),
+  );
+  const secondaryCount = secondaryDeviceSections.reduce((sum, s) => sum + s.fields.length, 0);
+  const secondaryOpen = showMoreDeviceSpecs || hasSecondaryValues;
 
   return (
     <div className="space-y-4">
@@ -265,23 +308,115 @@ export default function CatalogProductFields({
         />
       )}
 
-      {visibleAttributes.length > 0 && (
-        <div className="space-y-3">
-          <p className="text-muted text-xs font-semibold uppercase tracking-wider">
-            {schema.name} details
-          </p>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {visibleAttributes.map((attr) => (
-              <AttributeField
-                key={attr.key}
-                attr={attr}
-                value={attributes[attr.key]}
-                onChange={(value) => setAttr(attr.key, value)}
-                inputBg={inputBg}
-              />
-            ))}
+      {visibleAttributes.length > 0 && isDeviceSchema && groupedDeviceSections.length > 0 ? (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-muted inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider">
+              <Cpu className="h-3.5 w-3.5" />
+              <span>{schema.name} Specifications</span>
+            </p>
+            <span className="text-muted text-[11px]">Tap quick presets or type exact values</span>
           </div>
+
+          {primaryDeviceSections.map((section) => (
+            <div key={section.id} className="space-y-2.5">
+              <p className="text-foreground text-[11px] font-semibold uppercase tracking-wider">
+                {section.title}
+              </p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {section.fields.map((attr) => (
+                  <AttributeField
+                    key={attr.key}
+                    attr={attr}
+                    value={attributes[attr.key]}
+                    onChange={(value) => setAttr(attr.key, value)}
+                    inputBg={inputBg}
+                    deviceKind={deviceKind}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
+
+          {secondaryDeviceSections.length > 0 && (
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={() => setShowMoreDeviceSpecs((prev) => !prev)}
+                className={`${inputBg} text-foreground flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-xs font-semibold transition-opacity hover:opacity-90`}
+              >
+                <span>
+                  {secondaryOpen
+                    ? 'Hide additional specifications'
+                    : `More specifications — Display, Camera, Battery & Connectivity (${secondaryCount})`}
+                </span>
+                <ChevronDown
+                  className={`text-muted h-4 w-4 transition-transform ${
+                    secondaryOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {secondaryOpen && (
+                <div className="space-y-4 pt-1">
+                  {secondaryDeviceSections.map((section) => (
+                    <div key={section.id} className="space-y-2.5">
+                      <p className="text-foreground text-[11px] font-semibold uppercase tracking-wider">
+                        {section.title}
+                      </p>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {section.fields.map((attr) => (
+                          <AttributeField
+                            key={attr.key}
+                            attr={attr}
+                            value={attributes[attr.key]}
+                            onChange={(value) => setAttr(attr.key, value)}
+                            inputBg={inputBg}
+                            deviceKind={deviceKind}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  {ungroupedDeviceFields.length > 0 && (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {ungroupedDeviceFields.map((attr) => (
+                        <AttributeField
+                          key={attr.key}
+                          attr={attr}
+                          value={attributes[attr.key]}
+                          onChange={(value) => setAttr(attr.key, value)}
+                          inputBg={inputBg}
+                          deviceKind={deviceKind}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
+      ) : (
+        visibleAttributes.length > 0 && (
+          <div className="space-y-3">
+            <p className="text-muted text-xs font-semibold uppercase tracking-wider">
+              {schema.name} details
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {visibleAttributes.map((attr) => (
+                <AttributeField
+                  key={attr.key}
+                  attr={attr}
+                  value={attributes[attr.key]}
+                  onChange={(value) => setAttr(attr.key, value)}
+                  inputBg={inputBg}
+                  deviceKind={deviceKind}
+                />
+              ))}
+            </div>
+          </div>
+        )
       )}
 
       {schema.has_dimensions && (
@@ -427,13 +562,18 @@ function AttributeField({
   value,
   onChange,
   inputBg,
+  deviceKind = 'generic',
 }: {
   attr: CatalogAttributeDef;
   value: string | string[] | boolean | undefined;
   onChange: (value: string | string[] | boolean) => void;
   inputBg: string;
+  deviceKind?: DeviceKind;
 }) {
   const label = `${attr.name}${attr.unit ? ` (${attr.unit})` : ''}${attr.is_required ? ' *' : ''}`;
+  const presets = getDeviceFieldPresets(attr.key, deviceKind);
+  const placeholder = getDeviceFieldPlaceholder(attr.key, deviceKind);
+
   if (attr.type === 'select') {
     return (
       <label className="space-y-1 text-xs">
@@ -467,25 +607,66 @@ function AttributeField({
   }
   if (attr.type === 'boolean') {
     return (
-      <label className="flex items-center gap-2 text-sm">
+      <label
+        className={`${inputBg} flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm`}
+      >
         <input
           type="checkbox"
           checked={value === true}
           onChange={(event) => onChange(event.target.checked)}
+          className="h-4 w-4 rounded accent-[var(--color-foreground)]"
         />
-        {label}
+        <span className="text-foreground text-xs font-medium">{label}</span>
       </label>
     );
   }
+  const strValue =
+    typeof value === 'string' ? value : typeof value === 'number' ? String(value) : '';
   return (
-    <label className="space-y-1 text-xs">
-      <span className="text-muted font-semibold">{label}</span>
-      <input
-        type={attr.type === 'number' ? 'number' : 'text'}
-        value={typeof value === 'string' ? value : ''}
-        onChange={(event) => onChange(event.target.value)}
-        className={`${inputBg} text-foreground w-full rounded-xl px-3 py-2.5 text-sm outline-none`}
-      />
-    </label>
+    <div className="space-y-1.5 text-xs">
+      <label className="block space-y-1">
+        <span className="text-muted font-semibold">{label}</span>
+        <div className="relative flex items-center">
+          <input
+            type={attr.type === 'number' ? 'number' : 'text'}
+            step={attr.key === 'screen_size' || attr.key === 'weight_kg' ? '0.1' : '1'}
+            min={attr.type === 'number' ? 0 : undefined}
+            max={attr.key === 'battery_health_pct' ? 100 : undefined}
+            placeholder={placeholder}
+            value={strValue}
+            onChange={(event) => onChange(event.target.value)}
+            className={`${inputBg} text-foreground placeholder:text-muted/60 w-full rounded-xl px-3 py-2.5 text-sm outline-none ${
+              attr.unit ? 'pr-12' : ''
+            }`}
+          />
+          {attr.unit && (
+            <span className="text-muted pointer-events-none absolute right-3 text-[11px] font-semibold">
+              {attr.unit}
+            </span>
+          )}
+        </div>
+      </label>
+      {presets.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {presets.map((preset) => {
+            const active = strValue.trim().toLowerCase() === preset.value.toLowerCase();
+            return (
+              <button
+                key={preset.value}
+                type="button"
+                onClick={() => onChange(active ? '' : preset.value)}
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                  active
+                    ? 'bg-foreground text-background'
+                    : `${inputBg} text-muted hover:text-foreground`
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }

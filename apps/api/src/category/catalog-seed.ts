@@ -55,14 +55,42 @@ async function upsertNode(
   }
 }
 
+let catalogVerifiedThisBoot = false;
+
+function countCatalogAttributes(nodes: CatalogNode[]): number {
+  let total = 0;
+  for (const node of nodes) {
+    total += node.attributes.length;
+    if (node.children?.length) {
+      total += countCatalogAttributes(node.children);
+    }
+  }
+  return total;
+}
+
 export async function seedCategoryCatalog(prisma: PrismaService) {
   const slugs = catalogSlugs();
-  const ready = await prisma.category.count({ where: { slug: { in: slugs } } });
-  if (ready >= slugs.length) return { seeded: false, count: ready };
+  const expectedAttrCount = countCatalogAttributes(CATALOG);
+
+  if (catalogVerifiedThisBoot) {
+    return { seeded: false, count: slugs.length };
+  }
+
+  const [ready, existingAttrCount] = await Promise.all([
+    prisma.category.count({ where: { slug: { in: slugs } } }),
+    prisma.attributeDefinition.count(),
+  ]);
+
+  if (ready >= slugs.length && existingAttrCount >= expectedAttrCount) {
+    catalogVerifiedThisBoot = true;
+    return { seeded: false, count: ready };
+  }
 
   for (const node of CATALOG) {
     await upsertNode(prisma, node, null);
   }
+
+  catalogVerifiedThisBoot = true;
 
   await prisma.$executeRaw`
     UPDATE products AS p

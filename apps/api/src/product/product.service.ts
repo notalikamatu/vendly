@@ -2,10 +2,13 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  Logger,
 } from '@nestjs/common';
+import * as Sentry from '@sentry/nestjs';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
+import { AddProductActivityDto } from './dto/add-product-activity.dto';
 import { CloudinaryService } from '../common/cloudinary.service';
 import { Prisma, Role } from '@prisma/client';
 import { PaymentsService } from '../payments/payments.service';
@@ -225,6 +228,8 @@ export function interleaveProFirstProducts<T extends RankableProductShape>(
 
 @Injectable()
 export class ProductService {
+  private readonly logger = new Logger(ProductService.name);
+
   constructor(
     private prisma: PrismaService,
     private cloudinaryService: CloudinaryService,
@@ -232,214 +237,381 @@ export class ProductService {
     private auditLogs: AuditLogService,
   ) {}
 
+  recordAddProductActivity(
+    userId: string,
+    dto: AddProductActivityDto,
+    userAgent?: string,
+  ) {
+    const level = dto.level || 'info';
+    const safeMetadata = (() => {
+      if (!dto.metadata || typeof dto.metadata !== 'object') return undefined;
+      try {
+        const serialized = JSON.stringify(dto.metadata);
+        if (serialized.length <= 2048) return dto.metadata;
+        return { truncated: serialized.slice(0, 2048) };
+      } catch {
+        return undefined;
+      }
+    })();
+
+    const logRecord = {
+      event: 'add_product_activity',
+      userId,
+      surface: dto.surface,
+      action: dto.action,
+      level,
+      ...(dto.message ? { message: dto.message } : {}),
+      ...(dto.errorCode ? { errorCode: dto.errorCode } : {}),
+      ...(typeof dto.httpStatus === 'number'
+        ? { httpStatus: dto.httpStatus }
+        : {}),
+      ...(typeof dto.online === 'boolean' ? { online: dto.online } : {}),
+      ...(safeMetadata ? { metadata: safeMetadata } : {}),
+      ...(userAgent ? { userAgent: userAgent.slice(0, 180) } : {}),
+    };
+
+    if (level === 'error') {
+      this.logger.error(`[add-product] ${JSON.stringify(logRecord)}`);
+      Sentry.withScope((scope) => {
+        scope.setTag('product_upload_error', 'true');
+        scope.setTag('force_sentry', 'true');
+        scope.setTag('add_product.surface', dto.surface);
+        scope.setTag('add_product.action', dto.action);
+        scope.setTag('telemetry.source', 'client_relay');
+        if (dto.errorCode) {
+          scope.setTag('upload.error_code', dto.errorCode);
+        }
+        if (typeof dto.httpStatus === 'number') {
+          scope.setTag('http.status_code', String(dto.httpStatus));
+        }
+        if (typeof scope.setUser === 'function') {
+          scope.setUser({ id: userId });
+        }
+        scope.setContext('add_product_activity', logRecord);
+        Sentry.captureException(
+          new Error(
+            `[AddProduct:${dto.surface}:${dto.action}] ${dto.message || 'Client activity error'}`,
+          ),
+        );
+      });
+    } else if (level === 'warn') {
+      this.logger.warn(`[add-product] ${JSON.stringify(logRecord)}`);
+    } else {
+      this.logger.log(`[add-product] ${JSON.stringify(logRecord)}`);
+    }
+
+    return { ok: true };
+  }
+
   async createProduct(
     userId: string,
     dto: CreateProductDto,
     images: Express.Multer.File[],
     video?: Express.Multer.File,
   ) {
-    // 1. Get seller profile
-    const seller = await this.prisma.sellerProfile.findUnique({
-      where: { user_id: userId },
-    });
+    const startMs = Date.now();
+    let stage = 'seller_lookup';
+    const imageSizesKB = images.map((f) => Math.round((f.size || 0) / 1024));
+    const videoSizeKB = video ? Math.round((video.size || 0) / 1024) : 0;
 
-    if (!seller) {
-      throw new NotFoundException(
-        'Seller profile not found. Please create a store first.',
-      );
-    }
-
-    const normalizedTitle = normalizeTextInput(dto.title);
-    const normalizedTags = normalizeTags(dto.tags || []);
-
-    const existingProduct = await this.prisma.product.findFirst({
-      where: {
-        seller_id: seller.id,
-        title: {
-          equals: normalizedTitle,
-          mode: 'insensitive',
-        },
-      },
-      select: { id: true },
-    });
-
-    if (existingProduct) {
-      throw new BadRequestException(
-        'You already have a product with this title. Please use a different title.',
-      );
-    }
-
-    if (dto.is_featured === 'true') {
-      throw new BadRequestException(
-        'Hot Sales requires payment. Create the product first, then initialize Hot Sales payment.',
-      );
-    }
-
-    // 2. Upload images (Max 3, <= 10 MB each) and optional video in parallel to Cloudinary
-    if (images.length > 3) {
-      throw new BadRequestException('Maximum 3 images allowed');
-    }
-    const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-    for (const file of images) {
-      if (file.size > MAX_IMAGE_BYTES) {
-        throw new BadRequestException(
-          'Each product photo must be 10 MB or smaller.',
-        );
-      }
-    }
-    if (video) {
-      const MAX_VIDEO_BYTES = 60 * 1024 * 1024;
-      if (video.size > MAX_VIDEO_BYTES) {
-        throw new BadRequestException('Product video is too large. Max 60MB.');
-      }
-    }
-
-    const [uploadedImages, video_url] = await Promise.all([
-      Promise.all(
-        images.map((file) =>
-          this.cloudinaryService
-            .uploadImage(file, 'products', { quality: 'auto' })
-            .then((res) => res.secure_url),
-        ),
-      ),
-      video
-        ? this.cloudinaryService
-            .uploadVideo(video, 'products')
-            .then((res) => res.secure_url)
-            .catch((err: any) => {
-              const message = (err && err.message) || '';
-              if (
-                message.toLowerCase().includes('file size too large') ||
-                message.toLowerCase().includes('timeout')
-              ) {
-                throw new BadRequestException(
-                  'Product video is too large or processing failed. Max 60MB.',
-                );
-              }
-              throw err;
-            })
-        : Promise.resolve(undefined),
-    ]);
-    const image_urls: string[] = uploadedImages;
-
-    // 5. Parse & normalize structured attributes (subcategory, dimensions, weight, color, material, warranty, sku)
-    let rawAttributes: unknown = {};
-    if (dto.attributes) {
-      try {
-        rawAttributes =
-          typeof dto.attributes === 'string'
-            ? JSON.parse(dto.attributes)
-            : dto.attributes;
-      } catch (err) {
-        console.warn('Failed to parse product attributes', err);
-      }
-    }
-    const parsedAttributes = normalizeProductAttributes(
-      rawAttributes,
-      dto.category,
-      {
-        title: normalizedTitle,
-        description: dto.description,
-        tags: normalizedTags,
-      },
+    this.logger.log(
+      `[product.upload.start] ${JSON.stringify({
+        userId,
+        title: (dto.title || '').slice(0, 80),
+        category: dto.category,
+        status: dto.status || 'draft',
+        imageCount: images.length,
+        imageSizesKB,
+        hasVideo: Boolean(video),
+        videoSizeKB,
+        hasVariants: Boolean(dto.variants),
+        sourcePlatform: dto.source_platform || null,
+      })}`,
     );
 
-    // 6. Validate & normalize original_price
-    let originalPriceCreate: Decimal | null | undefined = undefined;
-    if (dto.original_price !== undefined) {
-      if (dto.original_price === '' || dto.original_price === null) {
-        originalPriceCreate = null;
-      } else {
-        const op = new Decimal(dto.original_price);
-        const pr = new Decimal(dto.price);
-        if (op.lessThanOrEqualTo(pr)) {
+    try {
+      // 1. Get seller profile
+      const seller = await this.prisma.sellerProfile.findUnique({
+        where: { user_id: userId },
+      });
+
+      if (!seller) {
+        throw new NotFoundException(
+          'Seller profile not found. Please create a store first.',
+        );
+      }
+
+      stage = 'validation';
+      const normalizedTitle = normalizeTextInput(dto.title);
+      const normalizedTags = normalizeTags(dto.tags || []);
+
+      const existingProduct = await this.prisma.product.findFirst({
+        where: {
+          seller_id: seller.id,
+          title: {
+            equals: normalizedTitle,
+            mode: 'insensitive',
+          },
+        },
+        select: { id: true },
+      });
+
+      if (existingProduct) {
+        throw new BadRequestException(
+          'You already have a product with this title. Please use a different title.',
+        );
+      }
+
+      if (dto.is_featured === 'true') {
+        throw new BadRequestException(
+          'Hot Sales requires payment. Create the product first, then initialize Hot Sales payment.',
+        );
+      }
+
+      // 2. Upload images (Max 3, <= 10 MB each) and optional video in parallel to Cloudinary
+      if (images.length > 3) {
+        throw new BadRequestException('Maximum 3 images allowed');
+      }
+      const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+      for (const file of images) {
+        if (file.size > MAX_IMAGE_BYTES) {
           throw new BadRequestException(
-            'original_price must be greater than price',
+            'Each product photo must be 10 MB or smaller.',
           );
         }
-        originalPriceCreate = op;
       }
-    }
-
-    let sanitizedSourceUrl: string | null = null;
-    if (dto.source_url?.trim()) {
-      try {
-        sanitizedSourceUrl = assertPublicUrlSyntax(
-          dto.source_url.trim(),
-        ).toString();
-      } catch {
-        sanitizedSourceUrl = null;
+      if (video) {
+        const MAX_VIDEO_BYTES = 60 * 1024 * 1024;
+        if (video.size > MAX_VIDEO_BYTES) {
+          throw new BadRequestException(
+            'Product video is too large. Max 60MB.',
+          );
+        }
       }
-    }
 
-    // 7. Create product
-    const product = await this.prisma.product.create({
-      data: {
-        seller_id: seller.id,
-        title: normalizedTitle,
-        description: dto.description,
-        price: new Decimal(dto.price) as any,
-        original_price: originalPriceCreate as any,
-        currency: dto.currency || 'GHS',
-        condition: dto.condition || 'new',
-        quantity_available: dto.quantity_available
-          ? parseInt(dto.quantity_available, 10)
-          : 1,
-        status: dto.status || 'draft',
-        category: dto.category,
-        brand: dto.brand,
-        image_urls,
-        video_url,
-        tags: normalizedTags,
-        is_featured: false,
-        attributes: parsedAttributes,
-        ...(dto.category_id ? { category_id: dto.category_id } : {}),
-        ...(sanitizedSourceUrl
-          ? {
-              source_url: sanitizedSourceUrl,
-              source_platform:
-                dto.source_platform?.trim().toLowerCase().slice(0, 32) || null,
-              source_external_id:
-                dto.source_external_id?.trim().slice(0, 128) || null,
-              last_synced_at: new Date(),
-              last_sync_status: 'SYNCED',
-            }
-          : {}),
-      } as any,
-    });
+      stage = 'cloudinary_upload';
+      const cloudStartMs = Date.now();
+      const [uploadedImages, video_url] = await Promise.all([
+        Promise.all(
+          images.map((file) =>
+            this.cloudinaryService
+              .uploadImage(file, 'products', { quality: 'auto' })
+              .then((res) => res.secure_url),
+          ),
+        ),
+        video
+          ? this.cloudinaryService
+              .uploadVideo(video, 'products')
+              .then((res) => res.secure_url)
+              .catch((err: any) => {
+                const message = (err && err.message) || '';
+                if (
+                  message.toLowerCase().includes('file size too large') ||
+                  message.toLowerCase().includes('timeout')
+                ) {
+                  throw new BadRequestException(
+                    'Product video is too large or processing failed. Max 60MB.',
+                  );
+                }
+                throw err;
+              })
+          : Promise.resolve(undefined),
+      ]);
+      const image_urls: string[] = uploadedImages;
 
-    if (dto.category_id || dto.variants) {
-      await applyCatalogProduct(this.prisma, (product as any).id, {
-        categoryId: dto.category_id,
-        attributes: parsedAttributes,
-        variants: dto.variants ? parseSizeStocks(dto.variants) : [],
-        publishing: (dto.status || 'draft') === 'active',
+      this.logger.log(
+        `[product.upload.cloudinary_done] ${JSON.stringify({
+          userId,
+          sellerId: seller.id,
+          title: normalizedTitle.slice(0, 80),
+          uploadedImages: image_urls.length,
+          hasVideoUrl: Boolean(video_url),
+          cloudinaryMs: Date.now() - cloudStartMs,
+        })}`,
+      );
+
+      stage = 'attribute_normalization';
+      // 5. Parse & normalize structured attributes (subcategory, dimensions, weight, color, material, warranty, sku)
+      let rawAttributes: unknown = {};
+      if (dto.attributes) {
+        try {
+          rawAttributes =
+            typeof dto.attributes === 'string'
+              ? JSON.parse(dto.attributes)
+              : dto.attributes;
+        } catch (err) {
+          this.logger.warn(
+            `[product.upload.attr_parse_warn] user=${userId} title="${normalizedTitle}": ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      const parsedAttributes = normalizeProductAttributes(
+        rawAttributes,
+        dto.category,
+        {
+          title: normalizedTitle,
+          description: dto.description,
+          tags: normalizedTags,
+        },
+      );
+
+      // 6. Validate & normalize original_price
+      let originalPriceCreate: Decimal | null | undefined = undefined;
+      if (dto.original_price !== undefined) {
+        if (dto.original_price === '' || dto.original_price === null) {
+          originalPriceCreate = null;
+        } else {
+          const op = new Decimal(dto.original_price);
+          const pr = new Decimal(dto.price);
+          if (op.lessThanOrEqualTo(pr)) {
+            throw new BadRequestException(
+              'original_price must be greater than price',
+            );
+          }
+          originalPriceCreate = op;
+        }
+      }
+
+      let sanitizedSourceUrl: string | null = null;
+      if (dto.source_url?.trim()) {
+        try {
+          sanitizedSourceUrl = assertPublicUrlSyntax(
+            dto.source_url.trim(),
+          ).toString();
+        } catch {
+          sanitizedSourceUrl = null;
+        }
+      }
+
+      stage = 'database_create';
+      // 7. Create product
+      const product = await this.prisma.product.create({
+        data: {
+          seller_id: seller.id,
+          title: normalizedTitle,
+          description: dto.description,
+          price: new Decimal(dto.price) as any,
+          original_price: originalPriceCreate as any,
+          currency: dto.currency || 'GHS',
+          condition: dto.condition || 'new',
+          quantity_available: dto.quantity_available
+            ? parseInt(dto.quantity_available, 10)
+            : 1,
+          status: dto.status || 'draft',
+          category: dto.category,
+          brand: dto.brand,
+          image_urls,
+          video_url,
+          tags: normalizedTags,
+          is_featured: false,
+          attributes: parsedAttributes,
+          ...(dto.category_id ? { category_id: dto.category_id } : {}),
+          ...(sanitizedSourceUrl
+            ? {
+                source_url: sanitizedSourceUrl,
+                source_platform:
+                  dto.source_platform?.trim().toLowerCase().slice(0, 32) ||
+                  null,
+                source_external_id:
+                  dto.source_external_id?.trim().slice(0, 128) || null,
+                last_synced_at: new Date(),
+                last_sync_status: 'SYNCED',
+              }
+            : {}),
+        } as any,
       });
+
+      if (dto.category_id || dto.variants) {
+        stage = 'catalog_apply';
+        await applyCatalogProduct(this.prisma, (product as any).id, {
+          categoryId: dto.category_id,
+          attributes: parsedAttributes,
+          variants: dto.variants ? parseSizeStocks(dto.variants) : [],
+          publishing: (dto.status || 'draft') === 'active',
+        });
+      }
+
+      const productId = (product as any).id.toString();
+      this.logger.log(
+        `[product.upload.success] ${JSON.stringify({
+          userId,
+          sellerId: seller.id,
+          productId,
+          title: (product as any).title,
+          category: dto.category,
+          status: (product as any).status,
+          imageCount: image_urls.length,
+          hasVideo: Boolean(video_url),
+          totalMs: Date.now() - startMs,
+        })}`,
+      );
+
+      this.auditLogs.record({
+        actorId: userId,
+        actorRole: Role.SELLER,
+        action: 'product.create',
+        entityType: 'product',
+        entityId: productId,
+        after: {
+          title: (product as any).title,
+          price: (product as any).price.toString(),
+          status: (product as any).status,
+        },
+        metadata: {
+          seller_id: seller.id,
+          category: dto.category,
+          image_count: image_urls.length,
+          has_video: Boolean(video_url),
+          duration_ms: Date.now() - startMs,
+        },
+      });
+
+      return {
+        message: 'Product created successfully',
+        product: {
+          id: productId,
+          title: (product as any).title,
+          price: (product as any).price.toString(),
+          image_urls: (product as any).image_urls,
+        },
+      };
+    } catch (err) {
+      this.logger.error(
+        `[product.upload.failed] ${JSON.stringify({
+          userId,
+          stage,
+          title: (dto.title || '').slice(0, 80),
+          category: dto.category,
+          imageCount: images.length,
+          imageSizesKB,
+          videoSizeKB,
+          durationMs: Date.now() - startMs,
+          error: err instanceof Error ? err.message : String(err),
+        })}`,
+        err instanceof Error ? err.stack : undefined,
+      );
+      Sentry.withScope((scope) => {
+        scope.setTag('product_upload_error', 'true');
+        scope.setTag('force_sentry', 'true');
+        scope.setTag('product_upload.stage', stage);
+        if (typeof scope.setUser === 'function') {
+          scope.setUser({ id: userId });
+        }
+        scope.setContext('product_upload', {
+          userId,
+          stage,
+          title: (dto.title || '').slice(0, 80),
+          category: dto.category,
+          status: dto.status || 'draft',
+          imageCount: images.length,
+          imageSizesKB,
+          videoSizeKB,
+          durationMs: Date.now() - startMs,
+        });
+        Sentry.captureException(err);
+      });
+      throw err;
     }
-
-    this.auditLogs.record({
-      actorId: userId,
-      actorRole: Role.SELLER,
-      action: 'product.create',
-      entityType: 'product',
-      entityId: (product as any).id.toString(),
-      after: {
-        title: (product as any).title,
-        price: (product as any).price.toString(),
-        status: (product as any).status,
-      },
-      metadata: { seller_id: seller.id },
-    });
-
-    return {
-      message: 'Product created successfully',
-      product: {
-        id: (product as any).id.toString(),
-        title: (product as any).title,
-        price: (product as any).price.toString(),
-        image_urls: (product as any).image_urls,
-      },
-    };
   }
 
   async getProducts(

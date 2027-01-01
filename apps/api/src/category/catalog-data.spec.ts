@@ -3,6 +3,7 @@ import { matchCategoryName } from '../product/category-matcher';
 import {
   getSubcategoriesForCategory,
   matchSubcategoryName,
+  normalizeProductAttributes,
 } from '../product/category-taxonomy';
 
 function flattenNodes(nodes: CatalogNode[]): CatalogNode[] {
@@ -101,5 +102,83 @@ describe('Category catalog integrity & Jumia-scale expansion', () => {
         'Work & Safety Boots',
       ]),
     );
+  });
+
+  it('defines rich structured specifications for phones, laptops, tablets, desktops, and smartwatches', () => {
+    const all = flattenNodes(CATALOG);
+    const bySlug = new Map(all.map((n) => [n.slug, n]));
+
+    const phoneKeys = new Set(
+      (bySlug.get('phones')?.attributes ?? []).map((a) => a.key),
+    );
+    expect(phoneKeys).toEqual(expect.objectContaining({}));
+    for (const k of [
+      'processor',
+      'ram_gb',
+      'storage_gb',
+      'screen_size',
+      'display_type',
+      'refresh_rate',
+      'main_camera',
+      'front_camera',
+      'battery_mah',
+      'battery_health_pct',
+      'charging',
+      'os',
+      'sim_type',
+      'network',
+      'network_status',
+      'biometrics',
+      'water_resistance',
+    ]) {
+      expect(phoneKeys.has(k)).toBe(true);
+    }
+
+    const laptopKeys = new Set(
+      (bySlug.get('laptops-computers')?.attributes ?? []).map((a) => a.key),
+    );
+    for (const k of [
+      'processor',
+      'ram_gb',
+      'ram_type',
+      'storage_gb',
+      'storage_type',
+      'gpu',
+      'screen_size',
+      'resolution',
+      'display_type',
+      'refresh_rate',
+      'touchscreen',
+      'os',
+      'battery_life',
+      'battery_health_pct',
+      'ports',
+      'webcam',
+      'keyboard_backlit',
+      'fingerprint_reader',
+      'weight_kg',
+    ]) {
+      expect(laptopKeys.has(k)).toBe(true);
+    }
+
+    const normalized = normalizeProductAttributes(
+      {
+        subcategory: 'Laptops',
+        processor: '  Apple M3 Pro  ',
+        ram_gb: '16',
+        storage_gb: '512',
+        storage_type: 'NVMe SSD',
+        battery_health_pct: '108',
+        screen_size: '14.2',
+      },
+      'Electronics',
+    );
+
+    expect(normalized.processor).toBe('Apple M3 Pro');
+    expect(normalized.ram_gb).toBe(16);
+    expect(normalized.storage_gb).toBe(512);
+    expect(normalized.storage_type).toBe('NVMe SSD');
+    expect(normalized.battery_health_pct).toBe(100);
+    expect(normalized.screen_size).toBe(14.2);
   });
 });

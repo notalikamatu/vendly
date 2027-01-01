@@ -32,6 +32,39 @@ export interface StructuredProductAttributes {
   size?: string;
   warranty?: string;
   sku?: string;
+  // Device specifications (phones, laptops, tablets, desktops, smartwatches)
+  model?: string;
+  processor?: string;
+  ram_gb?: number | string;
+  ram_type?: string;
+  storage_gb?: number | string;
+  storage_type?: string;
+  gpu?: string;
+  screen_size?: number | string;
+  display_type?: string;
+  resolution?: string;
+  refresh_rate?: string;
+  touchscreen?: boolean;
+  main_camera?: string;
+  front_camera?: string;
+  battery_mah?: number | string;
+  battery_health_pct?: number | string;
+  battery_life?: number | string;
+  charging?: string;
+  os?: string;
+  sim_type?: string;
+  network?: string;
+  network_status?: string;
+  biometrics?: string;
+  water_resistance?: string;
+  connectivity?: string;
+  ports?: string;
+  webcam?: string;
+  keyboard_backlit?: boolean;
+  fingerprint_reader?: boolean;
+  stylus_support?: boolean;
+  keyboard_support?: boolean;
+  weight_kg?: number | string;
   [key: string]: unknown;
 }
 
@@ -2857,6 +2890,62 @@ export function normalizeProductAttributes(
   const sku = cleanAttrString(base.sku, 60);
   if (sku) out.sku = sku;
   else delete out.sku;
+
+  // Clean string device specification fields if present
+  const deviceTextFields: Array<[string, number]> = [
+    ['model', 80],
+    ['processor', 100],
+    ['ram_type', 40],
+    ['storage_type', 40],
+    ['gpu', 100],
+    ['display_type', 50],
+    ['resolution', 50],
+    ['refresh_rate', 20],
+    ['main_camera', 80],
+    ['front_camera', 60],
+    ['charging', 80],
+    ['os', 60],
+    ['sim_type', 40],
+    ['network', 30],
+    ['network_status', 50],
+    ['biometrics', 60],
+    ['water_resistance', 40],
+    ['connectivity', 50],
+    ['ports', 140],
+    ['webcam', 60],
+  ];
+  for (const [key, maxLen] of deviceTextFields) {
+    if (key in base) {
+      const cleaned = cleanAttrString(base[key], maxLen);
+      if (cleaned) out[key] = cleaned;
+      else delete out[key];
+    }
+  }
+
+  // Clean numeric device specification fields if present
+  const deviceNumericKeys = [
+    'ram_gb',
+    'storage_gb',
+    'screen_size',
+    'battery_mah',
+    'battery_health_pct',
+    'battery_life',
+    'case_size_mm',
+    'weight_kg',
+  ];
+  for (const key of deviceNumericKeys) {
+    if (key in base) {
+      const parsed = parsePositiveNumber(base[key]);
+      if (parsed !== null) {
+        out[key] =
+          key === 'battery_health_pct'
+            ? Math.min(100, Math.round(parsed))
+            : parsed;
+      } else {
+        delete out[key];
+      }
+    }
+  }
 
   return out;
 }

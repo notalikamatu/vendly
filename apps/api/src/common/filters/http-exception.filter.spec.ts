@@ -252,4 +252,40 @@ describe('AllExceptionsFilter', () => {
       expect.objectContaining({ url: '/auth/oauth/google/callback' }),
     );
   });
+
+  it('logs and captures 4xx errors on POST /products in both backend logs and Sentry', () => {
+    const loggerWarnSpy = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const setTag = jest.fn();
+    const setContext = jest.fn();
+    const setUser = jest.fn();
+    (Sentry.withScope as jest.Mock).mockImplementationOnce((cb: any) =>
+      cb({ setTag, setContext, setUser }),
+    );
+
+    const { host, status } = createMockHost({
+      method: 'POST',
+      path: '/products',
+      url: '/products',
+      user: { id: 'seller-user-1' },
+    });
+
+    const badReq = new BadRequestException(
+      'Each product photo must be 10 MB or smaller.',
+    );
+    filter.catch(badReq, host);
+
+    expect(status).toHaveBeenCalledWith(HttpStatus.BAD_REQUEST);
+    expect(loggerWarnSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        '[product-upload-error] POST /products status=400',
+      ),
+    );
+    expect(setTag).toHaveBeenCalledWith('product_upload_error', 'true');
+    expect(setTag).toHaveBeenCalledWith('force_sentry', 'true');
+    expect(setUser).toHaveBeenCalledWith({ id: 'seller-user-1' });
+    expect(Sentry.captureException).toHaveBeenCalledWith(badReq);
+    loggerWarnSpy.mockRestore();
+  });
 });

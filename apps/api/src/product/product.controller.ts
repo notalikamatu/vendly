@@ -24,6 +24,7 @@ import { ProductService } from './product.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { ToggleHotSalesDto } from './dto/toggle-hot-sales.dto';
+import { AddProductActivityDto } from './dto/add-product-activity.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/guards/roles.decorator';
@@ -63,6 +64,17 @@ export class ProductController {
       dto,
       files.images || [],
       files.video?.[0],
+    );
+  }
+
+  @Post('activity-log')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('SELLER', 'ADMIN')
+  logAddProductActivity(@Request() req, @Body() dto: AddProductActivityDto) {
+    return this.productService.recordAddProductActivity(
+      req.user.id,
+      dto,
+      req.headers?.['user-agent'],
     );
   }
 

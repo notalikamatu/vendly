@@ -19,6 +19,39 @@ export interface StructuredProductAttributes {
   size?: string;
   warranty?: string;
   sku?: string;
+  // Device specifications (phones, laptops, tablets, desktops, smartwatches)
+  model?: string;
+  processor?: string;
+  ram_gb?: number | string;
+  ram_type?: string;
+  storage_gb?: number | string;
+  storage_type?: string;
+  gpu?: string;
+  screen_size?: number | string;
+  display_type?: string;
+  resolution?: string;
+  refresh_rate?: string;
+  touchscreen?: boolean;
+  main_camera?: string;
+  front_camera?: string;
+  battery_mah?: number | string;
+  battery_health_pct?: number | string;
+  battery_life?: number | string;
+  charging?: string;
+  os?: string;
+  sim_type?: string;
+  network?: string;
+  network_status?: string;
+  biometrics?: string;
+  water_resistance?: string;
+  connectivity?: string;
+  ports?: string;
+  webcam?: string;
+  keyboard_backlit?: boolean;
+  fingerprint_reader?: boolean;
+  stylus_support?: boolean;
+  keyboard_support?: boolean;
+  weight_kg?: number | string;
   [key: string]: unknown;
 }
 

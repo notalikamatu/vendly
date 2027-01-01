@@ -320,7 +320,15 @@ export default function ProductForm({
     [catalogTree, categories],
   );
   const catalogParent = catalogTree.find((parent) => parent.name === formData.category);
-  const catalogChild = catalogParent?.children.find((child) => child.name === catalogSubcategory);
+  const normCatalogSub = catalogSubcategory.trim().toLowerCase();
+  const catalogChild = catalogParent?.children.find((child) => {
+    const cn = child.name.trim().toLowerCase();
+    return (
+      cn === normCatalogSub ||
+      (normCatalogSub.length >= 4 &&
+        (cn.startsWith(normCatalogSub) || normCatalogSub.startsWith(cn)))
+    );
+  });
 
   const brandOptions: SelectOption[] = useMemo(
     () => categoryBrands.map((b) => ({ value: b.name, label: b.name })),

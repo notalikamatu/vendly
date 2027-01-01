@@ -21,6 +21,7 @@ import { useAuth } from '@/lib/contexts/auth-context';
 import { productApi } from '@/lib/api/product';
 import { websiteImportApi, WebsiteImportMode } from '@/lib/api/website-import';
 import type { WhatsAppCommitResult, WhatsAppPreviewItem } from '@/lib/api/whatsapp-import';
+import { logAddProductActivity, logAddProductError } from '@/lib/telemetry/add-product-logger';
 import VerndlyAiIcon from '@/components/ai/VerndlyAiIcon';
 import VerndlyAiOverlay from '@/components/ai/VerndlyAiOverlay';
 import RemoteProductThumb from '@/components/products/RemoteProductThumb';
@@ -177,12 +178,24 @@ export default function WebsiteImportPanel() {
     setIsScanning(true);
     setWarnings([]);
     setCommitResult(null);
+    logAddProductActivity({
+      token,
+      surface: 'website_import',
+      action: 'website_scan_started',
+      metadata: { url: urlInput.trim().slice(0, 180), mode },
+    });
 
     try {
       const res = await websiteImportApi.preview(token, urlInput, mode);
       setWarnings(res.warnings);
       setDetectedSource(res.source);
       setDetectedSiteUrl(res.siteUrl || null);
+      logAddProductActivity({
+        token,
+        surface: 'website_import',
+        action: 'website_scan_succeeded',
+        metadata: { source: res.source, itemCount: res.items.length },
+      });
 
       if (res.items.length > 0) {
         const editable: EditableWebsiteItem[] = res.items.map((item) => ({
@@ -217,6 +230,14 @@ export default function WebsiteImportPanel() {
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Could not import from that website.';
+      logAddProductError({
+        token,
+        surface: 'website_import',
+        action: 'website_scan_failed',
+        error: err,
+        message: msg,
+        metadata: { url: urlInput.trim().slice(0, 180), mode },
+      });
       toast.error(msg);
       setWarnings([msg]);
     } finally {
@@ -318,6 +339,16 @@ export default function WebsiteImportPanel() {
 
     setIsCommitting(true);
     setCommitResult(null);
+    logAddProductActivity({
+      token,
+      surface: 'website_import',
+      action: 'website_commit_started',
+      metadata: {
+        selectedCount: selectedItems.length,
+        source: detectedSource,
+        siteUrl: detectedSiteUrl || urlInput.trim().slice(0, 180),
+      },
+    });
 
     try {
       const withLocalPhotos = selectedItems.filter((i) => i.localFiles.length > 0);
@@ -436,11 +467,20 @@ export default function WebsiteImportPanel() {
           });
           created++;
         } catch (err: unknown) {
+          const itemErr = err instanceof Error ? err.message : 'Failed to create product';
+          logAddProductError({
+            token,
+            surface: 'website_import',
+            action: 'website_commit_item_failed',
+            error: err,
+            message: itemErr,
+            metadata: { title: item.title.slice(0, 80), sourceUrl: item.source_url || null },
+          });
           combinedResults.push({
             index: remoteOnly.length + i,
             ok: false,
             title: item.title,
-            error: err instanceof Error ? err.message : 'Failed to create product',
+            error: itemErr,
           });
           failed++;
         }
@@ -449,6 +489,13 @@ export default function WebsiteImportPanel() {
       setCommitResult({
         summary: { created, failed, total: selectedItems.length },
         results: combinedResults,
+      });
+
+      logAddProductActivity({
+        token,
+        surface: 'website_import',
+        action: 'website_commit_completed',
+        metadata: { created, failed, total: selectedItems.length },
       });
 
       if (created > 0) {
@@ -465,7 +512,16 @@ export default function WebsiteImportPanel() {
         toast.warning('No products were imported. Check the summary below.');
       }
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : 'Failed to import products.');
+      const msg = err instanceof Error ? err.message : 'Failed to import products.';
+      logAddProductError({
+        token,
+        surface: 'website_import',
+        action: 'website_commit_failed',
+        error: err,
+        message: msg,
+        metadata: { selectedCount: selectedItems.length },
+      });
+      toast.error(msg);
     } finally {
       setIsCommitting(false);
     }

@@ -27,6 +27,7 @@ import {
   WhatsAppPreviewItem,
   WhatsAppCommitResult,
 } from '@/lib/api/whatsapp-import';
+import { logAddProductActivity, logAddProductError } from '@/lib/telemetry/add-product-logger';
 import VerndlyAiIcon from '@/components/ai/VerndlyAiIcon';
 import VerndlyAiOverlay from '@/components/ai/VerndlyAiOverlay';
 import RemoteProductThumb from '@/components/products/RemoteProductThumb';
@@ -320,10 +321,23 @@ export default function WhatsAppImportPanel({ embedded = false }: { embedded?: b
         toast.success(
           `Found ${editableWithCrops.length} product${editableWithCrops.length === 1 ? '' : 's'} — review and import below.`,
         );
+        logAddProductActivity({
+          token,
+          surface: 'whatsapp_import',
+          action: 'whatsapp_screenshots_succeeded',
+          metadata: { itemCount: editableWithCrops.length },
+        });
       }
     } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : 'Verndly AI could not read those screenshots.';
+      logAddProductError({
+        token,
+        surface: 'whatsapp_import',
+        action: 'whatsapp_screenshots_failed',
+        error: err,
+        message,
+      });
       toast.error(message);
       setWarnings([message]);
     } finally {
@@ -351,11 +365,24 @@ export default function WhatsAppImportPanel({ embedded = false }: { embedded?: b
     try {
       const res = await whatsappImportApi.previewLinks(token, linkInput);
       appendPreviewItems(res.items, res.warnings);
+      logAddProductActivity({
+        token,
+        surface: 'whatsapp_import',
+        action: 'whatsapp_links_succeeded',
+        metadata: { itemCount: res.items.length },
+      });
       if (res.items.length === 0 && res.warnings.length > 0) {
         toast.info('WhatsApp restricted direct link access — try Screenshots with Verndly AI.');
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Could not read that WhatsApp link.';
+      logAddProductError({
+        token,
+        surface: 'whatsapp_import',
+        action: 'whatsapp_links_failed',
+        error: err,
+        message,
+      });
       toast.error(message);
       setWarnings([message]);
     } finally {
@@ -381,8 +408,22 @@ export default function WhatsAppImportPanel({ embedded = false }: { embedded?: b
     try {
       const res = await whatsappImportApi.previewCsv(token, file);
       appendPreviewItems(res.items, res.warnings);
+      logAddProductActivity({
+        token,
+        surface: 'whatsapp_import',
+        action: 'whatsapp_csv_succeeded',
+        metadata: { itemCount: res.items.length, fileSize: file.size },
+      });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Could not parse CSV file.';
+      logAddProductError({
+        token,
+        surface: 'whatsapp_import',
+        action: 'whatsapp_csv_failed',
+        error: err,
+        message,
+        metadata: { fileName: file.name, fileSize: file.size },
+      });
       toast.error(message);
       setWarnings([message]);
     } finally {
@@ -405,9 +446,22 @@ export default function WhatsAppImportPanel({ embedded = false }: { embedded?: b
     try {
       const res = await whatsappImportApi.previewMeta(token, metaCatalogId, metaAccessToken);
       appendPreviewItems(res.items, res.warnings);
+      logAddProductActivity({
+        token,
+        surface: 'whatsapp_import',
+        action: 'whatsapp_meta_succeeded',
+        metadata: { itemCount: res.items.length },
+      });
     } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : 'Could not connect to Meta Commerce Catalog.';
+      logAddProductError({
+        token,
+        surface: 'whatsapp_import',
+        action: 'whatsapp_meta_failed',
+        error: err,
+        message,
+      });
       toast.error(message);
       setWarnings([message]);
     } finally {
@@ -500,6 +554,12 @@ export default function WhatsAppImportPanel({ embedded = false }: { embedded?: b
 
     setIsCommitting(true);
     setCommitResult(null);
+    logAddProductActivity({
+      token,
+      surface: 'whatsapp_import',
+      action: 'whatsapp_commit_started',
+      metadata: { selectedCount: selectedItems.length, method },
+    });
 
     try {
       const withLocalPhotos = selectedItems.filter((i) => i.localFiles.length > 0);
@@ -586,11 +646,20 @@ export default function WhatsAppImportPanel({ embedded = false }: { embedded?: b
           });
           created++;
         } catch (err: unknown) {
+          const itemErr = err instanceof Error ? err.message : 'Failed to create product';
+          logAddProductError({
+            token,
+            surface: 'whatsapp_import',
+            action: 'whatsapp_commit_item_failed',
+            error: err,
+            message: itemErr,
+            metadata: { title: item.title.slice(0, 80) },
+          });
           combinedResults.push({
             index: remoteOnly.length + i,
             ok: false,
             title: item.title,
-            error: err instanceof Error ? err.message : 'Failed to create product',
+            error: itemErr,
           });
           failed++;
         }
@@ -599,6 +668,13 @@ export default function WhatsAppImportPanel({ embedded = false }: { embedded?: b
       setCommitResult({
         summary: { created, failed, total: selectedItems.length },
         results: combinedResults,
+      });
+
+      logAddProductActivity({
+        token,
+        surface: 'whatsapp_import',
+        action: 'whatsapp_commit_completed',
+        metadata: { created, failed, total: selectedItems.length },
       });
 
       if (created > 0) {
@@ -617,6 +693,14 @@ export default function WhatsAppImportPanel({ embedded = false }: { embedded?: b
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to import products.';
+      logAddProductError({
+        token,
+        surface: 'whatsapp_import',
+        action: 'whatsapp_commit_failed',
+        error: err,
+        message: msg,
+        metadata: { selectedCount: selectedItems.length },
+      });
       toast.error(msg);
     } finally {
       setIsCommitting(false);

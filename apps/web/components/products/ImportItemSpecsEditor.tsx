@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ChevronDown, Ruler, Tag, X } from 'lucide-react';
+import { ChevronDown, Cpu, Ruler, Tag, X } from 'lucide-react';
 import {
   DIMENSION_UNITS,
   WARRANTY_PRESETS,
@@ -13,6 +13,7 @@ import {
   type ProductWeight,
   type StructuredProductAttributes,
 } from '@/lib/catalog-subcategories';
+import { detectDeviceKind, formatSpecValue } from '@/lib/device-specs';
 
 interface ImportItemSpecsEditorProps {
   category: string;
@@ -38,6 +39,8 @@ export default function ImportItemSpecsEditor({
 
   const subtabs = getSubtabsForCategory(category);
   const activeSub = subcategory || attributes?.subcategory || '';
+  const deviceKind = detectDeviceKind({ category, subcategory: activeSub });
+  const isDevice = deviceKind !== 'generic';
   const dims: ProductDimensions = attributes?.dimensions || {};
   const wt: ProductWeight = attributes?.weight || {};
 
@@ -104,13 +107,35 @@ export default function ImportItemSpecsEditor({
       >
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           <span className="text-foreground inline-flex items-center gap-1 font-semibold">
-            <Ruler className="text-muted h-3.5 w-3.5" />
-            <span>Subcategory, Tags &amp; Dimensions</span>
+            {isDevice ? (
+              <Cpu className="text-muted h-3.5 w-3.5" />
+            ) : (
+              <Ruler className="text-muted h-3.5 w-3.5" />
+            )}
+            <span>
+              {isDevice ? 'Device Specs, Tags & Details' : 'Subcategory, Tags & Dimensions'}
+            </span>
           </span>
 
           {activeSub && (
             <span className="bg-surface text-foreground rounded-full px-2 py-0.5 font-semibold">
               {activeSub}
+            </span>
+          )}
+          {attributes?.ram_gb && (
+            <span className="bg-surface text-foreground rounded-full px-2 py-0.5 font-medium">
+              {formatSpecValue('ram_gb', attributes.ram_gb)} RAM
+            </span>
+          )}
+          {attributes?.storage_gb && (
+            <span className="bg-surface text-foreground rounded-full px-2 py-0.5 font-medium">
+              {formatSpecValue('storage_gb', attributes.storage_gb)}
+              {attributes.storage_type ? ` ${attributes.storage_type}` : ''}
+            </span>
+          )}
+          {attributes?.processor && (
+            <span className="bg-surface text-muted max-w-[140px] truncate rounded-full px-2 py-0.5 font-medium">
+              {attributes.processor}
             </span>
           )}
           {tags.length > 0 && (
@@ -207,6 +232,161 @@ export default function ImportItemSpecsEditor({
               />
             </div>
           </div>
+
+          {/* Device Specifications (shown automatically for Phones, Laptops, Tablets, Desktops) */}
+          {isDevice && (
+            <div className="space-y-2 rounded-xl bg-black/[0.02] p-2.5 dark:bg-white/[0.03]">
+              <p className="text-muted inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider">
+                <Cpu className="h-3 w-3" />
+                Device Specifications
+              </p>
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div>
+                  <label className="text-muted mb-1 block text-[10px] font-semibold uppercase tracking-wider">
+                    Processor
+                  </label>
+                  <input
+                    type="text"
+                    value={attributes?.processor || ''}
+                    onChange={(e) => patchAttributes({ processor: e.target.value || undefined })}
+                    placeholder={deviceKind === 'phone' ? 'e.g. A17 Pro' : 'e.g. Apple M3 / i7'}
+                    className="bg-surface text-foreground placeholder:text-muted/60 h-9 w-full rounded-xl px-2.5 text-xs outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-muted mb-1 block text-[10px] font-semibold uppercase tracking-wider">
+                    RAM (GB)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={attributes?.ram_gb ?? ''}
+                    onChange={(e) =>
+                      patchAttributes({ ram_gb: parseNum(e.target.value) ?? undefined })
+                    }
+                    placeholder={deviceKind === 'phone' ? '8' : '16'}
+                    className="bg-surface text-foreground placeholder:text-muted/60 h-9 w-full rounded-xl px-2.5 text-xs outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-muted mb-1 block text-[10px] font-semibold uppercase tracking-wider">
+                    Storage (GB)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={attributes?.storage_gb ?? ''}
+                    onChange={(e) =>
+                      patchAttributes({ storage_gb: parseNum(e.target.value) ?? undefined })
+                    }
+                    placeholder={deviceKind === 'phone' ? '256' : '512'}
+                    className="bg-surface text-foreground placeholder:text-muted/60 h-9 w-full rounded-xl px-2.5 text-xs outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-muted mb-1 block text-[10px] font-semibold uppercase tracking-wider">
+                    Screen (in)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    value={attributes?.screen_size ?? ''}
+                    onChange={(e) =>
+                      patchAttributes({ screen_size: parseNum(e.target.value) ?? undefined })
+                    }
+                    placeholder={deviceKind === 'phone' ? '6.7' : '14'}
+                    className="bg-surface text-foreground placeholder:text-muted/60 h-9 w-full rounded-xl px-2.5 text-xs outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-muted mb-1 block text-[10px] font-semibold uppercase tracking-wider">
+                    OS
+                  </label>
+                  <input
+                    type="text"
+                    value={attributes?.os || ''}
+                    onChange={(e) => patchAttributes({ os: e.target.value || undefined })}
+                    placeholder={deviceKind === 'phone' ? 'iOS / Android' : 'Windows 11 / macOS'}
+                    className="bg-surface text-foreground placeholder:text-muted/60 h-9 w-full rounded-xl px-2.5 text-xs outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-muted mb-1 block text-[10px] font-semibold uppercase tracking-wider">
+                    {deviceKind === 'phone' ? 'Battery (mAh)' : 'Storage Type'}
+                  </label>
+                  {deviceKind === 'phone' ? (
+                    <input
+                      type="number"
+                      min="0"
+                      value={attributes?.battery_mah ?? ''}
+                      onChange={(e) =>
+                        patchAttributes({ battery_mah: parseNum(e.target.value) ?? undefined })
+                      }
+                      placeholder="5000"
+                      className="bg-surface text-foreground placeholder:text-muted/60 h-9 w-full rounded-xl px-2.5 text-xs outline-none"
+                    />
+                  ) : (
+                    <select
+                      value={attributes?.storage_type || ''}
+                      onChange={(e) =>
+                        patchAttributes({ storage_type: e.target.value || undefined })
+                      }
+                      className="bg-surface text-foreground h-9 w-full rounded-xl px-2.5 text-xs font-medium outline-none"
+                    >
+                      <option value="">Select</option>
+                      <option value="NVMe SSD">NVMe SSD</option>
+                      <option value="SSD">SSD</option>
+                      <option value="HDD">HDD</option>
+                      <option value="SSD + HDD">SSD + HDD</option>
+                    </select>
+                  )}
+                </div>
+                <div>
+                  <label className="text-muted mb-1 block text-[10px] font-semibold uppercase tracking-wider">
+                    Battery Health (%)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={attributes?.battery_health_pct ?? ''}
+                    onChange={(e) =>
+                      patchAttributes({
+                        battery_health_pct: parseNum(e.target.value) ?? undefined,
+                      })
+                    }
+                    placeholder="e.g. 95"
+                    className="bg-surface text-foreground placeholder:text-muted/60 h-9 w-full rounded-xl px-2.5 text-xs outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-muted mb-1 block text-[10px] font-semibold uppercase tracking-wider">
+                    {deviceKind === 'phone' ? 'Rear Camera' : 'Graphics (GPU)'}
+                  </label>
+                  {deviceKind === 'phone' ? (
+                    <input
+                      type="text"
+                      value={attributes?.main_camera || ''}
+                      onChange={(e) =>
+                        patchAttributes({ main_camera: e.target.value || undefined })
+                      }
+                      placeholder="e.g. 48MP Triple"
+                      className="bg-surface text-foreground placeholder:text-muted/60 h-9 w-full rounded-xl px-2.5 text-xs outline-none"
+                    />
+                  ) : (
+                    <input
+                      type="text"
+                      value={attributes?.gpu || ''}
+                      onChange={(e) => patchAttributes({ gpu: e.target.value || undefined })}
+                      placeholder="e.g. RTX 4060"
+                      className="bg-surface text-foreground placeholder:text-muted/60 h-9 w-full rounded-xl px-2.5 text-xs outline-none"
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Row 2: Dimensions (L x W x H + Unit) & Weight */}
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-6">
